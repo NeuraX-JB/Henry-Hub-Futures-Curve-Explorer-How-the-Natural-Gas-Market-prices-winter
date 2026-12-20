@@ -30,3 +30,22 @@ class StorageHistoryFallbackTest(unittest.TestCase):
     def test_rejects_future_data(self):
         with self.assertRaises(ValueError):
             refresh.read_storage_html(PAGE, date(2026, 12, 10))
+
+    def test_reconciles_real_cached_snapshot_and_rejects_stale_bulletin(self):
+        from pathlib import Path
+        folder = Path(__file__).resolve().parent
+        week = date.fromisoformat(__import__("json").loads((folder/"manifest.json").read_text())["sources"]["storage"]["max_date"])
+        import csv
+        with (folder/"storage.csv").open() as handle:
+            rows = list(csv.DictReader(handle))
+        stock, previous = (r["working_gas_bcf"] for r in rows[-1:-3:-1])
+        bulletin = (f'"Working Gas in Underground Storage, Lower 48"\n'
+                    f'"Released at 10:30 for the Week Ending {week:%B %d, %Y}"\n'
+                    f'Total,{stock},,,{previous}\n').encode()
+        with patch.object(refresh, "download", return_value=(bulletin, {"url": refresh.BULLETIN})):
+            values, _, meta = refresh.load_cached_storage(week, folder)
+            self.assertEqual(values[week], float(stock))
+            self.assertEqual(meta["status"], "cached")
+        with patch.object(refresh, "download", return_value=(bulletin.replace(f"Total,{stock},".encode(), b"Total,1,"), {})):
+            with self.assertRaises(ValueError):
+                refresh.load_cached_storage(week, folder)

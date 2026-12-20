@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+import io
 import json
 import math
 import os
@@ -24,6 +25,7 @@ CPC = "https://ftp.cpc.ncep.noaa.gov/htdocs/degree_days/weighted/daily_data/"
 CPC_FIRST_YEAR = 1981
 STORAGE = EIA + "NW2_EPG0_SWO_R48_BCFw.xls"
 STORAGE_HTML = "https://www.eia.gov/dnav/ng/hist/nw2_epg0_swo_r48_bcfw.htm"
+BULLETIN = "https://ir.eia.gov/ngs/wngsr.csv"
 SPOT = EIA + "RNGWHHDd.xls"
 METHODOLOGY = "https://ir.eia.gov/ngs/methodology.html"
 CPC_INFO = "https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/cdus/degree_days/"
@@ -142,14 +144,68 @@ def read_storage_html(blob, as_of):
     return out, dict(omitted)
 
 
-def load_storage(as_of):
+def load_cached_storage(as_of, folder):
+    meta = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["sources"]["storage"]
+    raw = (folder / "storage.csv").read_bytes()
+    if meta["file"] != "storage.csv" or hashlib.sha256(raw).hexdigest() != meta["sha256"]:
+        raise ValueError("Cached storage file does not match its saved manifest")
+    vals = {}
+    for row in csv.DictReader(io.StringIO(raw.decode("utf-8"))):
+        day = date.fromisoformat(row["week_ending"])
+        if day > as_of or day in vals:
+            raise ValueError("Invalid cached storage date")
+        vals[day] = float(row["working_gas_bcf"])
+    if not vals or len(vals) != meta["row_count"]:
+        raise ValueError("Cached storage series is incomplete")
+    bulletin, receipt = download(BULLETIN)
+    rows = list(csv.reader(io.StringIO(bulletin.decode("utf-8-sig"))))
+    match = re.search(r"Week Ending (\w+ \d+, \d{4})", " ".join(r[0] for r in rows[:5] if r), re.I)
+    if not match or "lower 48" not in " ".join(r[0] for r in rows[:3] if r).lower():
+        raise ValueError("EIA bulletin has no verified Lower 48 week")
+    week = datetime.strptime(match[1], "%B %d, %Y").date()
+    total, = [r for r in rows if r and r[0].strip().lower() == "total"]
+    if week != max(vals) or (vals[week], vals.get(week - timedelta(days=7))) != (
+        float(total[1].replace(",", "")), float(total[4].replace(",", ""))
+    ):
+        raise ValueError("Cached storage is not current with the official EIA bulletin")
+    return vals, meta.get("omitted_source_cells", {}), {**meta, "status": "cached",
+        "fallback_verification": receipt}
+
+
+def load_spot(as_of, folder):
+    try:
+        blob, meta = download(SPOT)
+    except HTTPError as error:
+        if error.code not in {403, 429}:
+            raise
+        meta = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["sources"]["spot"]
+        raw = (folder / "spot.csv").read_bytes()
+        if meta["file"] != "spot.csv" or hashlib.sha256(raw).hexdigest() != meta["sha256"]:
+            raise ValueError("Cached spot file failed its saved manifest checksum")
+        rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+        values = {date.fromisoformat(r["date"]): float(r["usd_per_mmbtu"]) for r in rows}
+        if len(values) != len(rows) or len(values) != meta["row_count"] or max(values) > as_of:
+            raise ValueError("Cached spot series failed validation")
+        print(f"EIA spot workbook returned HTTP {error.code}; keeping dated last-good spot data.")
+        return values, meta.get("omitted_source_cells", {}), {**meta, "status": "cached"}
+    values, omitted = read_eia(blob, "RNGWHHD", as_of)
+    return values, omitted, meta
+
+
+def load_storage(as_of, folder=None):
     try:
         blob, meta = download(STORAGE)
     except HTTPError as error:
         if error.code not in {403, 429}:
             raise
         print(f"EIA storage workbook returned HTTP {error.code}; using EIA's public weekly history table.")
-        blob, meta = download(STORAGE_HTML)
+        try:
+            blob, meta = download(STORAGE_HTML)
+        except HTTPError as fallback_error:
+            if folder is None or fallback_error.code not in {403, 429}:
+                raise
+            print("Both history endpoints blocked; reconciling last-good storage to the current EIA bulletin.")
+            return load_cached_storage(as_of, folder)
         values, omitted = read_storage_html(blob, as_of)
     else:
         values, omitted = read_eia(blob, "NW2_EPG0_SWO_R48_BCF", as_of)
@@ -232,12 +288,12 @@ def refresh(output_dir):
     as_of = datetime.now(timezone.utc).date()
     output_dir.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        storage_request = pool.submit(load_storage, as_of)
-        spot_request = pool.submit(download, SPOT)
+        storage_request = pool.submit(load_storage, as_of, output_dir)
+        spot_request = pool.submit(load_spot, as_of, output_dir)
         specs = [(year, kind) for year in range(CPC_FIRST_YEAR, as_of.year + 1) for kind in ("Heating", "Cooling")]
         weather_requests = {spec: pool.submit(load_noaa, spec) for spec in specs}
         inventory, skipped_storage, storage_meta = storage_request.result()
-        prices, spot_meta = spot_request.result()
+        spot, skipped_spot, spot_meta = spot_request.result()
         hdd, cdd, raw_weather = {}, {}, []
         for spec, request in weather_requests.items():
             try:
@@ -250,7 +306,6 @@ def refresh(output_dir):
             bucket = hdd if kind == "Heating" else cdd
             bucket.update(readings)
             raw_weather.append(metadata)
-    spot, skipped_spot = read_eia(prices, "RNGWHHD", as_of)
     storage = storage_rows(inventory)
     daily_spot = [[d.isoformat(), f"{v:.2f}"] for d, v in sorted(spot.items())]
     weather, incomplete = weather_rows(hdd, cdd, as_of)
@@ -265,14 +320,22 @@ def refresh(output_dir):
     with tempfile.TemporaryDirectory(dir=output_dir) as temp:
         temp = Path(temp)
         sources = {}
-        sources["storage"] = write_source(temp, "storage", ["week_ending", "working_gas_bcf", "change_bcf"], storage,
+        if storage_meta.get("status") == "cached":
+            (temp / "storage.csv").write_bytes((output_dir / "storage.csv").read_bytes())
+            sources["storage"] = storage_meta
+        else:
+            sources["storage"] = write_source(temp, "storage", ["week_ending", "working_gas_bcf", "change_bcf"], storage,
             "Bcf", "Lower 48 states working gas in underground storage on Friday. Change is this week's reported stock minus the immediately preceding Friday's stock.",
             storage_meta["url"], [storage_meta], {"geography": "Lower 48 states", "method_url": METHODOLOGY,
             "release_rule": "Normally published the following Thursday at 10:30 a.m. Eastern; holidays may change the date or time.",
             "release_schedule_url": "https://ir.eia.gov/ngs/schedule.html",
             "basis": "Net stock change. EIA's implied flow can differ when inventory is reclassified.",
             "omitted_source_cells": skipped_storage})
-        sources["spot"] = write_source(temp, "spot", ["date", "usd_per_mmbtu"], daily_spot, "USD/MMBtu",
+        if spot_meta.get("status") == "cached":
+            (temp / "spot.csv").write_bytes((output_dir / "spot.csv").read_bytes())
+            sources["spot"] = spot_meta
+        else:
+            sources["spot"] = write_source(temp, "spot", ["date", "usd_per_mmbtu"], daily_spot, "USD/MMBtu",
             "Henry Hub natural gas daily cash price as published by EIA. Only numeric observations are included. Holidays and other missing observations are never filled.",
             SPOT, [spot_meta], {"geography": "Henry Hub, Louisiana", "upstream_provider": "Refinitiv, an LSEG business, via the U.S. Energy Information Administration",
             "release_rule": "Daily market observations appear in EIA's weekly spot and futures price release. The EIA table shows the next release date.",
