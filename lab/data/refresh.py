@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -22,6 +23,7 @@ EIA = "https://www.eia.gov/dnav/ng/hist_xls/"
 CPC = "https://ftp.cpc.ncep.noaa.gov/htdocs/degree_days/weighted/daily_data/"
 CPC_FIRST_YEAR = 1981
 STORAGE = EIA + "NW2_EPG0_SWO_R48_BCFw.xls"
+STORAGE_HTML = "https://www.eia.gov/dnav/ng/hist/nw2_epg0_swo_r48_bcfw.htm"
 SPOT = EIA + "RNGWHHDd.xls"
 METHODOLOGY = "https://ir.eia.gov/ngs/methodology.html"
 CPC_INFO = "https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/cdus/degree_days/"
@@ -73,6 +75,85 @@ def read_eia(blob, source_key, as_of):
             raise ValueError(f"Nonfinite EIA value at {label}")
         out[label] = value
     return out, dict(omitted)
+
+
+class StorageHistoryTable(HTMLParser):
+    """Collect direct cells from nested HTML table rows."""
+    def __init__(self):
+        super().__init__()
+        self.frames = []
+        self.rows = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.frames.append(([], None))
+        elif tag in {"td", "th"} and self.frames:
+            cells, _ = self.frames[-1]
+            self.frames[-1] = (cells, [])
+
+    def handle_data(self, data):
+        if self.frames and self.frames[-1][1] is not None:
+            self.frames[-1][1].append(data)
+
+    def handle_endtag(self, tag):
+        if not self.frames:
+            return
+        cells, parts = self.frames[-1]
+        if tag in {"td", "th"} and parts is not None:
+            cells.append(" ".join("".join(parts).split()))
+            self.frames[-1] = (cells, None)
+        elif tag == "tr":
+            self.frames.pop()
+            self.rows.append(cells)
+
+
+def read_storage_html(blob, as_of):
+    page = blob.decode("utf-8-sig", errors="replace")
+    if "Lower 48 States Natural Gas Working Underground Storage (Billion Cubic Feet)" not in page:
+        raise ValueError("Unexpected EIA storage history page identity")
+    table = StorageHistoryTable()
+    table.feed(page)
+    table.close()
+    out = {}
+    omitted = Counter()
+    for cells in table.rows:
+        if not cells or not re.fullmatch(r"\d{4}-[A-Za-z]{3}", cells[0]):
+            continue
+        year_month = datetime.strptime(cells[0], "%Y-%b").date()
+        if len(cells[1:]) % 2:
+            raise ValueError("Invalid EIA storage history row layout")
+        for day, value in zip(cells[1::2], cells[2::2]):
+            if not day and not value:
+                continue
+            if not re.fullmatch(r"\d{2}/\d{2}", day):
+                raise ValueError(f"Invalid EIA storage date: {day!r}")
+            month, date_number = map(int, day.split("/"))
+            label = date(year_month.year, month, date_number)
+            if month != year_month.month or label.weekday() != 4 or label > as_of or label in out:
+                raise ValueError(f"Unexpected or duplicate EIA storage date: {label}")
+            if value.upper() in {"", "NA", "N/A", "--", "-", "W"}:
+                omitted["missing_numeric_value"] += 1
+                continue
+            if not re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d+)", value):
+                raise ValueError(f"Invalid EIA storage value on {label}: {value!r}")
+            out[label] = float(value.replace(",", ""))
+    if not out:
+        raise ValueError("No rows found in EIA storage history")
+    return out, dict(omitted)
+
+
+def load_storage(as_of):
+    try:
+        blob, meta = download(STORAGE)
+    except HTTPError as error:
+        if error.code not in {403, 429}:
+            raise
+        print(f"EIA storage workbook returned HTTP {error.code}; using EIA's public weekly history table.")
+        blob, meta = download(STORAGE_HTML)
+        values, omitted = read_storage_html(blob, as_of)
+    else:
+        values, omitted = read_eia(blob, "NW2_EPG0_SWO_R48_BCF", as_of)
+    return values, omitted, meta
 
 
 def storage_rows(observations):
@@ -151,11 +232,11 @@ def refresh(output_dir):
     as_of = datetime.now(timezone.utc).date()
     output_dir.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        storage_request = pool.submit(download, STORAGE)
+        storage_request = pool.submit(load_storage, as_of)
         spot_request = pool.submit(download, SPOT)
         specs = [(year, kind) for year in range(CPC_FIRST_YEAR, as_of.year + 1) for kind in ("Heating", "Cooling")]
         weather_requests = {spec: pool.submit(load_noaa, spec) for spec in specs}
-        inventories, storage_meta = storage_request.result()
+        inventory, skipped_storage, storage_meta = storage_request.result()
         prices, spot_meta = spot_request.result()
         hdd, cdd, raw_weather = {}, {}, []
         for spec, request in weather_requests.items():
@@ -169,7 +250,6 @@ def refresh(output_dir):
             bucket = hdd if kind == "Heating" else cdd
             bucket.update(readings)
             raw_weather.append(metadata)
-    inventory, skipped_storage = read_eia(inventories, "NW2_EPG0_SWO_R48_BCF", as_of)
     spot, skipped_spot = read_eia(prices, "RNGWHHD", as_of)
     storage = storage_rows(inventory)
     daily_spot = [[d.isoformat(), f"{v:.2f}"] for d, v in sorted(spot.items())]
@@ -187,7 +267,7 @@ def refresh(output_dir):
         sources = {}
         sources["storage"] = write_source(temp, "storage", ["week_ending", "working_gas_bcf", "change_bcf"], storage,
             "Bcf", "Lower 48 states working gas in underground storage on Friday. Change is this week's reported stock minus the immediately preceding Friday's stock.",
-            STORAGE, [storage_meta], {"geography": "Lower 48 states", "method_url": METHODOLOGY,
+            storage_meta["url"], [storage_meta], {"geography": "Lower 48 states", "method_url": METHODOLOGY,
             "release_rule": "Normally published the following Thursday at 10:30 a.m. Eastern; holidays may change the date or time.",
             "release_schedule_url": "https://ir.eia.gov/ngs/schedule.html",
             "basis": "Net stock change. EIA's implied flow can differ when inventory is reclassified.",

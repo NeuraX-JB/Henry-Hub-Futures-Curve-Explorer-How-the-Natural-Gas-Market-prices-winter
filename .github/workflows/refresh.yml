@@ -3,7 +3,7 @@ name: Refresh natural gas research
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/refresh.yml']
+    paths: ['.github/workflows/refresh.yml', 'lab/data/refresh.py']
   schedule:
     - cron: '17 20 * * *'
   workflow_dispatch:
@@ -107,10 +107,17 @@ jobs:
           jq -e '.source.branch == "gh-pages" and .source.path == "/"' <<< "$settings" >/dev/null
           site=$(jq -er '.html_url' <<< "$settings")
           gh api --method POST "$endpoint/builds" --silent
+          forecast_week=$(jq -r '.current.week // empty' lab/storage/state.json)
           for attempt in $(seq 1 40); do
             url="${site%/}/lab/data/manifest.json?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
             if curl --fail --silent --location --max-time 12 --output "$RUNNER_TEMP/live-manifest.json" "$url" &&
                 cmp --silent lab/data/manifest.json "$RUNNER_TEMP/live-manifest.json"; then
+              if [[ -n "$forecast_week" ]]; then
+                forecast="lab/storage/ledger/$forecast_week.json"
+                curl --fail --silent --location --max-time 12 --output "$RUNNER_TEMP/live-forecast.json" \
+                  "${site%/}/$forecast?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt" &&
+                  cmp --silent "$forecast" "$RUNNER_TEMP/live-forecast.json" || { sleep 12; continue; }
+              fi
               echo "Published revision $(git rev-parse --short HEAD) at ${site%/}/lab/." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
