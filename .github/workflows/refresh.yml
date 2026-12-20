@@ -52,7 +52,19 @@ jobs:
           python -m unittest discover -s lab/storage -p 'test_*.py'
           python lab/api/build_api.py
           python -m unittest discover -s lab/api -p 'test_*.py'
-          python lab/industrial/refresh.py
+
+      - name: Refresh independent industrial data
+        id: industrial
+        continue-on-error: true
+        run: python lab/industrial/refresh.py
+
+      - name: Validate industrial snapshot
+        run: |
+          if [[ "${{ steps.industrial.outcome }}" == failure ]]; then
+            git restore -- lab/industrial/market.js
+            echo '::warning::Industrial EIA refresh failed; retained the previous dated industrial snapshot.'
+            echo 'Industrial EIA refresh failed; retained the previous dated industrial snapshot.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           node --test lab/industrial/model.test.cjs
 
       - name: Add any missing recent 00 UTC weather runs
