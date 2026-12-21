@@ -1,9 +1,11 @@
 # Natural Gas Research Lab
 
-Six research projects for U.S. natural gas markets. [Open the public portfolio](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/).
+Eight research projects for U.S. natural gas markets. [Open the public portfolio](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/).
 
 | Project | What to try |
 | --- | --- |
+| [Henry Hub History](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/henry-hub-history/) | Explore 9,222 sessions of futures highs and lows alongside the available reports, weather and storage observations. [Source and checks](./henry-hub-history/) |
+| [Natural Gas Field Studies](https://neurax-jb.github.io/natural-gas-research-notes/field-studies/) | Read ten books and their research companions. |
 | [Natural Gas Pattern Lab](./patterns/) | Inspect all matching episodes in two Henry Hub case studies. [Run the full Python explorer](https://github.com/NeuraX-JB/natural-gas-pattern-lab#run-the-demo) to build your own rule. |
 | [Henry Hub Storage Forecaster](./storage/index.html) | Inspect the next Lower 48 injection or withdrawal, its weather adjustment and prediction interval. Compare frozen, timestamped calls and a separate chronological replay with the five-year seasonal baseline. |
 | [Natural Gas Weather Revision Monitor](./weather/index.html) | Select two archived GFS cycles, click a state and replay the daily changes in heating and cooling degree days across their common forecast dates. [Method and reproduction](./weather/README.md) |
@@ -36,6 +38,7 @@ Each published storage estimate has its own dated file in [the forecast ledger](
 ## Checks
 
 ```sh
+python lab/henry-hub-history/verify.py lab/henry-hub-history/index.html
 python -m unittest discover -s lab/data
 python -m unittest discover -s lab/storage
 python -m unittest discover -s lab/api

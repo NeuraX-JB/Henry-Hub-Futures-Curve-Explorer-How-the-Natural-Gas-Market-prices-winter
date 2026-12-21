@@ -2,7 +2,7 @@
 
 **John Barreto · Independent U.S. natural gas research**
 
-I study how weather, storage and delivery dates affect what a natural gas price tells us. This repository contains five browser tools, their source data and methods, and a dated storage forecast ledger. The repository URL carries the name of the original futures explorer. The full lab opens at **[/lab/](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/)**.
+I study how weather, storage and delivery dates affect what a natural gas price tells us. This repository contains six browser tools, their source data and methods, and a dated storage forecast ledger. The repository URL carries the name of the original futures explorer. The full lab opens at **[/lab/](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/)**.
 
 ## Start with the storage study
 
@@ -14,12 +14,14 @@ The model uses observed, population-weighted U.S. heating and cooling degree day
 
 ![Mean absolute storage error by calendar year for the seasonal median and weather-adjusted model, 2018 to partial 2026](lab/assets/storage-replay.svg)
 
-## Explore the six projects
+## Explore the research projects
 
-Five tools and two Pattern Lab case studies run in the browser. The full Pattern Lab explorer runs locally in Python. Each project links to its source and instructions.
+Six tools and two Pattern Lab case studies run in the browser. The full Pattern Lab explorer runs locally in Python. Each project links to its source and instructions.
 
 | Research task | Use the lab tool | Inspect the project |
 | --- | --- | --- |
+| Compare daily highs and lows across 1,916 trading weeks and read the available market reports. | [Henry Hub History](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/henry-hub-history/) | [Viewer, sources and checks](lab/henry-hub-history/) |
+| Explore ten volumes on U.S. natural gas markets. | [Natural Gas Field Studies](https://neurax-jb.github.io/natural-gas-research-notes/field-studies/) | [Books and research files](https://github.com/NeuraX-JB/natural-gas-research-notes/tree/main/field-studies) |
 | Inspect earlier instances of two Henry Hub setups and compare the price changes that followed. | [Natural Gas Pattern Lab case studies](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/patterns/) | [Full explorer, code and data](https://github.com/NeuraX-JB/natural-gas-pattern-lab) |
 | Estimate the coming EIA storage change and compare its weather adjustment with the seasonal median. | [Storage forecaster](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/storage/) | [Storage project](https://github.com/NeuraX-JB/henry-hub-storage-forecaster) · [Lab model](lab/storage/model.py) |
 | Compare two GFS forecast runs over their common valid dates and inspect a state's heating or cooling revision. | [Weather revision monitor](https://neurax-jb.github.io/Henry-Hub-Futures-Curve-Explorer-How-the-Natural-Gas-Market-prices-winter/lab/weather/) | [Weather project](https://github.com/NeuraX-JB/natural-gas-weather-monitor) · [Lab method](lab/weather/README.md) |
